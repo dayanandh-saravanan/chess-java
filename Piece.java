@@ -8,11 +8,20 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 
 import javax.imageio.ImageIO;
 
 public class Piece {
-    
+
+    /** Every piece image that has been decoded, kept so that building a piece is a
+     * map lookup rather than a file read and a PNG decode. Nothing ever draws into
+     * these images, so a single decode is safely shared by every piece using it.
+     * Without this, canPromote rebuilds four pieces from paintComponent on every
+     * frame a pawn sits on the back rank, and a search that promotes would decode a
+     * PNG at every node it looked at. */
+    private static final HashMap<String, BufferedImage> loaded = new HashMap<String, BufferedImage>();
+
     /**image of piece */
     private BufferedImage image;
     /** row location of piece */
@@ -35,6 +44,10 @@ public class Piece {
     private boolean hasMoved = false;
     /** checks if a pawn has moved two squares */
     private boolean jumpedTwo;
+    /** the position this piece stands in. Every rule this piece knows is answered by
+     * looking at the other pieces on that board, so a piece that belongs to no
+     * position cannot be asked anything. */
+    private Position owner;
    
 
     public Piece(int color, int row, int col){
@@ -49,10 +62,68 @@ public class Piece {
         y = getYBasedOnRow(row);
     }
 
+    /** builds a piece standing exactly where another one stands, for copying a whole
+     * board. The image is shared rather than decoded again, because nothing ever
+     * draws into it.
+     *
+     * Two fields are deliberately left out. The target piece is scratch state left
+     * behind by the last rule question, and copying it would leave this piece holding
+     * a reference to a piece in the *other* board's list -- which would quietly
+     * un-capture en passant victims. The owner is left out because a piece belongs to
+     * whichever position it is added to.
+     *
+     * @param other         the piece being copied
+     */
+    protected Piece(Piece other){
+        this.image = other.image;
+        this.row = other.row;
+        this.col = other.col;
+        this.prevRow = other.prevRow;
+        this.prevCol = other.prevCol;
+        this.x = other.x;
+        this.y = other.y;
+        this.color = other.color;
+        this.hasMoved = other.hasMoved;
+        this.jumpedTwo = other.jumpedTwo;
+    }
+    /** returns an identical piece of the same kind, belonging to no board yet.
+     * Every kind of piece overrides this; a piece that did not would come back as a
+     * plain Piece whose isValidMove always says no, so this fails loudly instead.
+     */
+    public Piece copy(){
+        throw new UnsupportedOperationException(this.getClass().getName() + " cannot be copied");
+    }
+    /** tells this piece which board it stands on
+     * @param owner         the position the piece belongs to
+     */
+    public void setOwner(Position owner){
+        this.owner = owner;
+    }
+    /** returns the position this piece stands in */
+    public Position getOwner(){
+        return owner;
+    }
+    /** the pieces this piece can see, which is its position's active list.
+     * Failing loudly here matters: a piece with no position that quietly saw an
+     * empty board would make every illegal move look legal.
+     */
+    protected java.util.ArrayList<Piece> board(){
+        if(owner == null){
+            throw new IllegalStateException("piece is not on any board: " + this.getType());
+        }
+
+        return owner.getActive();
+    }
     /** creates and image for the piece
      * @param imagePath         file name of the piece
      */
     public BufferedImage getImage(String imagePath){
+
+        if(loaded.containsKey(imagePath)){
+            image = loaded.get(imagePath);
+            return image;
+        }
+
         URL imageUrl = getClass().getResource(imagePath + ".png");
 
         try {
@@ -60,7 +131,11 @@ public class Piece {
         } catch (IOException e) {
             e.printStackTrace();
         }
-        
+
+        //an image that could not be read is remembered as null so that it is not
+        //retried once per piece for the rest of the game
+        loaded.put(imagePath, image);
+
         return image;
     }
     /** returns the captured piece or null if a piece has not been captured
@@ -69,7 +144,7 @@ public class Piece {
      * @return p                returns the captured piece
      */
     public Piece capturedPiece(int newRow, int newCol){
-        for(Piece p : GamePanel.getPieces()){
+        for(Piece p : this.board()){
             if(p.getRow() == newRow && p.getCol() == newCol && p != this){
                 targetPiece = p;
                 return p;
@@ -84,7 +159,7 @@ public class Piece {
      * @param newCol            column at which the current piece has moved
     */
     public boolean pieceOnSquare(int newRow, int newCol){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                     if(p.getRow() == newRow && p.getCol() == newCol && p != this){
                         targetPiece = p;
                         return true;
@@ -100,7 +175,7 @@ public class Piece {
     public boolean pieceOnStraightLine(int newRow, int newCol){
 
         for(int i = this.getPrevCol() - 1; i > newCol; i--){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getCol() == i && p.getRow() == newRow){
                     targetPiece = p;
                     return true;
@@ -108,7 +183,7 @@ public class Piece {
             }
         }
         for(int i = this.getPrevCol() + 1; i < newCol; i++){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getCol() == i && p.getRow() == newRow){
                     targetPiece = p;
                     return true;
@@ -117,7 +192,7 @@ public class Piece {
         }
 
         for(int i = this.getPrevRow() - 1; i > newRow; i--){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == i && p.getCol() == newCol){
                     targetPiece = p;
                     return true;
@@ -125,7 +200,7 @@ public class Piece {
             }
         }
         for(int i = this.getPrevRow() + 1; i < newRow; i++){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == i && p.getCol() == newCol){
                     targetPiece = p;
                     return true;
@@ -142,7 +217,7 @@ public class Piece {
     
     if(newRow < this.getPrevRow()){
          for(int j = this.getPrevCol() - 1; j > newCol; j--){
-                for(Piece p : GamePanel.getPieces()){
+                for(Piece p : this.board()){
                     if(p.getRow() == this.getPrevRow() - Math.abs((j - this.getPrevCol())) && p.getCol() == j){
                         targetPiece = p;
                         return true;
@@ -152,7 +227,7 @@ public class Piece {
 
 
             for(int j = this.getPrevCol() + 1; j < newCol; j++){
-                for(Piece p : GamePanel.getPieces()){
+                for(Piece p : this.board()){
                     if(p.getRow() == this.getPrevRow() - Math.abs((j - this.getPrevCol())) && p.getCol() == j){
                         targetPiece = p;
                         return true;
@@ -164,7 +239,7 @@ public class Piece {
     if(newRow > this.getPrevRow()){
 
         for(int j = this.getPrevCol() - 1; j > newCol; j--){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == this.getPrevRow() + Math.abs((j - this.getPrevCol())) && p.getCol() == j){
                     targetPiece = p;
                     return true;
@@ -173,7 +248,7 @@ public class Piece {
         }
 
         for(int j = this.getPrevCol() + 1; j < newCol; j++){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == this.getPrevRow() + Math.abs((j - this.getPrevCol())) && p.getCol() == j){
                     targetPiece = p;
                     return true;

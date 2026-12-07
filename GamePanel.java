@@ -7,7 +7,9 @@ import javax.swing.JFrame;
 import javax.swing.JPanel;
 
 import java.awt.AlphaComposite;
+import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -30,12 +32,14 @@ public class GamePanel extends JPanel implements ActionListener{
     private static ArrayList<Piece> simPieces = new ArrayList<Piece>();
     /** the pieces that pawns can promote to */
     private static ArrayList<Piece> promotionPieces = new ArrayList<Piece>();
+    /** the board the rules are asked about. It is built around the two lists above
+     * rather than replacing them, so the board being drawn and the board the rules
+     * read are the same pieces. */
+    private static final Position position = new Position(pieces, simPieces);
     /** the piece the user is moving */
     private Piece currentPiece;
     /** allows the user to click and drag on pieces */
     private MouseListener mouse;
-    /** the rook piece that is getting castled */
-    private Piece castlingPiece;
     /** checks if a square is valid */
     private boolean validSquare;
     /** checks if a pawn can promote */
@@ -44,10 +48,6 @@ public class GamePanel extends JPanel implements ActionListener{
     private boolean checkmate;
     /** checks if the game ended in a draw */
     private boolean stalemate;
-    /** true when the move just simulated took a piece, used only to pick a sound */
-    private boolean simulatedCapture;
-    /** true when the move just simulated was a castle, used only to pick a sound */
-    private boolean simulatedCastle;
     /** every move played so far, oldest first */
     private ArrayList<Move> history = new ArrayList<Move>();
     /** the move a pawn is in the middle of promoting on, held until the player picks a piece */
@@ -56,6 +56,22 @@ public class GamePanel extends JPanel implements ActionListener{
     private MoveObserver moveObserver;
     /** squares that are currently lit up and fading back to the board colour */
     private ArrayList<Flash> flashes = new ArrayList<Flash>();
+    /** who is playing which colour and how hard the bot tries */
+    private GameConfig config = GameConfig.humanVsHuman();
+    /** the bot, or null in a game between two people */
+    private ChessEngine engine;
+    /** true while the bot is thinking, so the player cannot move for it */
+    private boolean engineThinking;
+    /** identifies the search in flight, so that an answer about an old board is dropped */
+    private int searchToken;
+    /** a move the bot has settled on but is not playing yet, so that it appears to be
+     * thinking rather than answering the instant it is asked */
+    private Move heldMove;
+    /** the moment the held move is due to be played */
+    private long playHeldMoveAt;
+    /** picks how long the bot appears to think; this is only for show, so it does not
+     * need to be repeatable the way the bot's actual choices do */
+    private final java.util.Random pauseRandom = new java.util.Random();
 
     /** how long a square stays lit before it has fully faded, in milliseconds */
     public static final long FLASH_MILLIS = 450;
@@ -63,6 +79,21 @@ public class GamePanel extends JPanel implements ActionListener{
     public static final float FLASH_ALPHA = 0.6f;
     /** the colour a square is lit with to warn the player */
     public static final Color FLASH_COLOR = new Color(220, 40, 40);
+    /** the colour the two squares of the move just played are tinted */
+    public static final Color LAST_MOVE_COLOR = new Color(246, 216, 94);
+    /** the colour the squares a held piece may move to are marked in */
+    public static final Color TARGET_COLOR = new Color(30, 30, 30);
+    /** the font the thinking message is written in */
+    private static final Font STATUS_FONT = new Font("SansSerif", Font.BOLD, 19);
+
+    /** which squares the piece currently being held may legally move to. Worked out
+     * once when the piece is picked up rather than every frame, because asking costs a
+     * scan of the whole board for each of the sixty-four squares. */
+    private boolean[][] legalTargets = new boolean[8][8];
+    /** true while legalTargets describes the piece being held */
+    private boolean showingTargets;
+    /** the move just played, whose two squares stay tinted until the next one */
+    private Move lastMove;
 
     /** notified when a move has been fully applied to the board */
     public interface MoveObserver {
@@ -97,9 +128,20 @@ public class GamePanel extends JPanel implements ActionListener{
 
     
     
-    /**Constructs the GamePanel for chess */
+    /**Constructs the GamePanel for chess, with two people sharing the mouse */
     public GamePanel(){
-        
+        this(GameConfig.humanVsHuman());
+    }
+    /**Constructs the GamePanel for chess
+     * @param config        who is playing which colour and how hard the bot tries
+     */
+    public GamePanel(GameConfig config){
+
+        this.config = config;
+
+        if(config.hasBot()){
+            engine = new ChessEngine(config.getDifficulty(), System.nanoTime());
+        }
     
         this.setPreferredSize(new Dimension(BASE_WIDTH, BASE_HEIGHT));
         this.setBackground(Color.DARK_GRAY);
@@ -121,30 +163,30 @@ public class GamePanel extends JPanel implements ActionListener{
     public void setBoard(){
         //white pawns
         for(int i = 0; i < 8; i++){
-            pieces.add(new Pawn(WHITE, 6, i));
+            position.add(new Pawn(WHITE, 6, i));
         }
         //white pieces
-        pieces.add(new Rook(WHITE, 7, 0));
-        pieces.add(new Rook(WHITE, 7, 7));
-        pieces.add(new Bishop(WHITE, 7, 2));
-        pieces.add(new Bishop(WHITE, 7, 5));
-        pieces.add(new Knight(WHITE, 7, 1));
-        pieces.add(new Knight(WHITE, 7, 6));
-        pieces.add(new Queen(WHITE, 7, 3));
-        pieces.add(new King(WHITE, 7, 4));
+        position.add(new Rook(WHITE, 7, 0));
+        position.add(new Rook(WHITE, 7, 7));
+        position.add(new Bishop(WHITE, 7, 2));
+        position.add(new Bishop(WHITE, 7, 5));
+        position.add(new Knight(WHITE, 7, 1));
+        position.add(new Knight(WHITE, 7, 6));
+        position.add(new Queen(WHITE, 7, 3));
+        position.add(new King(WHITE, 7, 4));
         //black pawns
         for(int i =0; i < 8; i++){
-            pieces.add(new Pawn(BLACK, 1, i));
+            position.add(new Pawn(BLACK, 1, i));
         }
         //black pieces
-        pieces.add(new Rook(BLACK, 0, 0));
-        pieces.add(new Rook(BLACK, 0, 7));
-        pieces.add(new Bishop(BLACK, 0, 2));
-        pieces.add(new Bishop(BLACK, 0, 5));
-        pieces.add(new Knight(BLACK, 0, 1));
-        pieces.add(new Knight(BLACK, 0, 6));
-        pieces.add(new Queen(BLACK, 0, 3));
-        pieces.add(new King(BLACK, 0, 4));
+        position.add(new Rook(BLACK, 0, 0));
+        position.add(new Rook(BLACK, 0, 7));
+        position.add(new Bishop(BLACK, 0, 2));
+        position.add(new Bishop(BLACK, 0, 5));
+        position.add(new Knight(BLACK, 0, 1));
+        position.add(new Knight(BLACK, 0, 6));
+        position.add(new Queen(BLACK, 0, 3));
+        position.add(new King(BLACK, 0, 4));
     }
 
  
@@ -176,16 +218,14 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param swappedArr                pieces that are getting removed
      */
     public void copyPieces(ArrayList<Piece> pieceArr, ArrayList<Piece> swappedArr){
-        for(int i = swappedArr.size() - 1; i >= 0; i--){
-            swappedArr.remove(i);
-        }
-
-        for(int i = 0; i < pieceArr.size(); i++){
-            swappedArr.add(pieceArr.get(i));
-        }
+        position.copyPieces(pieceArr, swappedArr);
     }
     /**the code that runs in the game loop. Allows mouse input and runs the game */
     public void update(){
+
+        this.drainEngineReplies();
+        this.playHeldMove();
+        this.maybeStartEngine();
 
         if(promotion){
             this.promotingPiece();
@@ -195,7 +235,7 @@ public class GamePanel extends JPanel implements ActionListener{
 
                 for(Piece p : pieces){
 
-                    if(p.getColor() == currentColor && p.getRow() == mouse.getY() / 75 && p.getCol() == mouse.getX() / 75){
+                    if(this.isHumanTurn() && p.getColor() == currentColor && p.getRow() == mouse.getY() / 75 && p.getCol() == mouse.getX() / 75){
                         currentPiece = p;
                         //a piece that has only just been picked up has not been
                         //validated anywhere yet. Without clearing this, a click
@@ -208,6 +248,12 @@ public class GamePanel extends JPanel implements ActionListener{
                 }
             } else{
                 movePiece();
+            }
+
+            //worked out here, after the piece has been found, so that asking the rules
+            //sixty-four questions does not happen while the piece list is being walked
+            if(currentPiece != null && !showingTargets){
+                this.cacheLegalTargets(currentPiece);
             }
         } 
 
@@ -223,6 +269,7 @@ public class GamePanel extends JPanel implements ActionListener{
                         promotion = true;
                     } else{
                         currentPiece = null;
+                        showingTargets = false;
                         this.finishTurn(played);
                     }
                 } else{
@@ -238,6 +285,7 @@ public class GamePanel extends JPanel implements ActionListener{
                     }
                     this.revertMove(currentPiece);
                     currentPiece = null;
+                    showingTargets = false;
                 }
             }
         }
@@ -250,10 +298,12 @@ public class GamePanel extends JPanel implements ActionListener{
         copyPieces(pieces, simPieces);
 
         if(p instanceof King){
-            if(castlingPiece != null){
-                castlingPiece.setCol(castlingPiece.getPrevCol());
-                castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-                castlingPiece = null;
+            Piece rook = position.getCastlingPiece();
+
+            if(rook != null){
+                rook.setCol(rook.getPrevCol());
+                rook.setX(rook.getXBasedOnCol(rook.getCol()));
+                position.clearCastlingPiece();
             }
         }
 
@@ -275,13 +325,15 @@ public class GamePanel extends JPanel implements ActionListener{
         p.update();
 
         if(p instanceof King){
-            if(castlingPiece != null){
-                castlingPiece.update();
+            Piece rook = position.getCastlingPiece();
+
+            if(rook != null){
+                rook.update();
             }
         }
 
         //the rook has finished castling, so it is no longer pending
-        castlingPiece = null;
+        position.clearCastlingPiece();
 
         return played;
     }
@@ -293,6 +345,7 @@ public class GamePanel extends JPanel implements ActionListener{
      */
     private void finishTurn(Move played){
         history.add(played);
+        lastMove = played;
         this.flipTurn();
         this.updateGameStatus();
 
@@ -309,6 +362,10 @@ public class GamePanel extends JPanel implements ActionListener{
             currentColor = WHITE;
         }
 
+        //the board the rules read has to agree about whose turn it is, because a
+        //search takes its copy from there
+        position.setSideToMove(currentColor);
+
         for(Piece p : pieces){
             if(p.getColor() == currentColor){
                 p.setJumpedTwo(false);
@@ -319,36 +376,17 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param color         WHITE or BLACK
      */
     private boolean isInCheck(int color) {
-
-        Piece king = this.findKing(color);
-
-        if(king == null){
-            return false;
-        }
-
-        for(Piece p : simPieces){
-            if(p.getColor() != color && p.isValidMove(king.getRow(), king.getCol())){
-                return true;
-            }
-        }
-
-        return false;
+        return position.isInCheck(color);
     }
     /** checks to see if the king can get captured */
     private boolean kingCanGetCaptured(){
-        return this.isInCheck(currentColor);
+        return position.isInCheck(currentColor);
     }
     /**returns the king of the given colour, or null if it is not on the board
      * @param color         WHITE or BLACK
      */
     private Piece findKing(int color) {
-        for(Piece p : simPieces){
-            if(p instanceof King && p.getColor() == color){
-                return p;
-            }
-        }
-
-        return null;
+        return position.findKing(color);
     }
     /** returns the colour whose turn it is not */
     private static int opponentOf(int color){
@@ -390,18 +428,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param type              'q', 'r', 'b' or 'n'
      */
     private void promoteTo(Piece pawn, char type){
-        Piece promoted;
-
-        switch(type){
-            case 'r': promoted = new Rook(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
-            case 'b': promoted = new Bishop(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
-            case 'n': promoted = new Knight(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
-            default:  promoted = new Queen(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
-        }
-
-        simPieces.add(promoted);
-        simPieces.remove(pawn);
-        copyPieces(simPieces, pieces);
+        position.promoteTo(pawn, type);
 
         soundEffect.setFile(".//sfx//promote.wav");
         soundEffect.play();
@@ -410,14 +437,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param p         the king piece
      */
     private boolean checkedSquare(Piece p){
-        if(p instanceof King){
-            for(Piece piece : simPieces){
-                if(piece != p && piece.getColor() != p.getColor() && piece.isValidMove(p.getRow(), p.getCol())){
-                    return true;
-                }
-            }
-        }
-        return false;
+        return position.checkedSquare(p);
     }
     /** works out whether the side to move has run out of legal replies, and records
      * checkmate or stalemate accordingly. Checkmate and stalemate are the same
@@ -464,24 +484,14 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param color         WHITE or BLACK
      */
     private boolean hasLegalMove(int color){
-
-        ArrayList<Piece> candidates = new ArrayList<Piece>(pieces);
-
-        for(Piece p : candidates){
-            if(p.getColor() != color){
-                continue;
-            }
-
-            for(int row = 0; row < 8; row++){
-                for(int col = 0; col < 8; col++){
-                    if(this.isLegalMove(p, row, col)){
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
+        return position.hasLegalMove(color);
+    }
+    /** returns every legal move a colour can make, which is what an engine or a
+     * network opponent needs in order to choose one
+     * @param color         WHITE or BLACK
+     */
+    public ArrayList<Move> legalMoves(int color){
+        return position.legalMoves(color);
     }
     /** asks whether a move is legal without leaving any trace of having asked, so
      * that it is safe to call in a loop over every square of the board
@@ -490,15 +500,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param toCol         column it would move to
      */
     private boolean isLegalMove(Piece p, int toRow, int toCol){
-
-        int saveRow = p.getRow();
-        int saveCol = p.getCol();
-
-        boolean legal = this.trySimulate(p, toRow, toCol);
-
-        this.undoSimulation(p, saveRow, saveCol);
-
-        return legal;
+        return position.isLegalMove(p, toRow, toCol);
     }
     /** puts the board back exactly as it was before a simulation was run
      * @param p             the piece that was being tested
@@ -506,17 +508,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param saveCol       the column it was standing on
      */
     private void undoSimulation(Piece p, int saveRow, int saveCol){
-
-        if(castlingPiece != null){
-            castlingPiece.setCol(castlingPiece.getPrevCol());
-            castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-            castlingPiece = null;
-        }
-
-        p.setRow(saveRow);
-        p.setCol(saveCol);
-
-        copyPieces(pieces, simPieces);
+        position.undoSimulation(p, saveRow, saveCol);
     }
     /** returns true when a square is attacked by the opponent of the given king,
      * worked out by standing the king on it and seeing if it would be in check.
@@ -526,39 +518,12 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param col           column being tested
      */
     private boolean squareAttacked(Piece king, int row, int col){
-
-        int saveRow = king.getRow();
-        int saveCol = king.getCol();
-
-        king.setRow(row);
-        king.setCol(col);
-
-        boolean attacked = this.isInCheck(king.getColor());
-
-        king.setRow(saveRow);
-        king.setCol(saveCol);
-
-        return attacked;
+        return position.squareAttacked(king, row, col);
     }
 
     /** checks if the king can castle, if it can, updates the board accordingly  */
     private void castlingCheck(Piece p, int toRow, int toCol){
-        if(p instanceof King){
-            castlingPiece = ((King)(p)).getCastlingPiece(toRow, toCol);
-
-            if(castlingPiece != null){
-                if(castlingPiece.getCol() == 0){
-                    castlingPiece.setCol(3);
-                    
-                } else{
-                    castlingPiece.setCol(5);
-                    
-                }
-            castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-            }
-
-            
-        }
+        position.castlingCheck(p, toRow, toCol);
     }
     /** moves the piece, simulates what the board will look like before the move is confirmed */
     private void movePiece(){
@@ -586,9 +551,9 @@ public class GamePanel extends JPanel implements ActionListener{
 
         boolean legal = this.trySimulate(p, toRow, toCol);
 
-        if(simulatedCastle){
+        if(position.wasSimulatedCastle()){
             soundEffect.setFile(".//sfx//castle.wav");
-        } else if(simulatedCapture){
+        } else if(position.wasSimulatedCapture()){
             soundEffect.setFile(".//sfx//capture.wav");
         } else{
             soundEffect.setFile(".//sfx//move-self.wav");
@@ -606,73 +571,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @return              true when the move is legal
      */
     private boolean trySimulate(Piece p, int toRow, int toCol){
-
-        simulatedCapture = false;
-        simulatedCastle = false;
-
-        this.copyPieces(pieces, simPieces);
-
-        if(p instanceof King){
-            if(castlingPiece != null){
-                castlingPiece.setCol(castlingPiece.getPrevCol());
-                castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-                castlingPiece = null;
-            }
-        }
-
-        p.setRow(toRow);
-        p.setCol(toCol);
-
-        if(p.isValidMove(toRow, toCol)){
-            //a pawn moving diagonally onto an empty square is capturing en passant
-            if(p instanceof Pawn){
-                if(p.getColor() == WHITE){
-                    if((p.getCol() == p.getPrevCol() + 1 || p.getCol() == p.getPrevCol() - 1) && p.getRow() == p.getPrevRow() - 1 && !p.pieceOnSquare(p.getRow(), p.getCol())){
-                        simPieces.remove(p.getTargetPiece());
-                        simulatedCapture = true;
-                    }
-                }
-                if(p.getColor() == BLACK){
-                    if((p.getCol() == p.getPrevCol() + 1 || p.getCol() == p.getPrevCol() - 1) && p.getRow() == p.getPrevRow() + 1 && !p.pieceOnSquare(p.getRow(), p.getCol())){
-                        simPieces.remove(p.getTargetPiece());
-                        simulatedCapture = true;
-                    }
-                }
-            }
-
-            if(p.capturedPiece(p.getRow(), p.getCol()) != null){
-                if(p.capturedPiece(p.getRow(), p.getCol()).getColor() != p.getColor()){
-                    simPieces.remove(p.capturedPiece(p.getRow(), p.getCol()));
-                    simulatedCapture = true;
-                }
-            }
-
-            //a king may not castle out of check, nor cross a square that is attacked;
-            //the square it lands on is covered by the check test below
-            if(p instanceof King && Math.abs(toCol - p.getPrevCol()) == 2){
-                int step = 1;
-                if(toCol < p.getPrevCol()){
-                    step = -1;
-                }
-
-                if(this.squareAttacked(p, p.getPrevRow(), p.getPrevCol())
-                        || this.squareAttacked(p, p.getPrevRow(), p.getPrevCol() + step)){
-                    return false;
-                }
-            }
-
-            castlingCheck(p, toRow, toCol);
-
-            if(castlingPiece != null){
-                simulatedCastle = true;
-            }
-
-            if(!this.checkedSquare(p) && !this.kingCanGetCaptured()){
-                return true;
-            }
-        }
-
-        return false;
+        return position.trySimulate(p, toRow, toCol);
     }
     /** plays a move that did not come from the mouse, which is how a chess engine or
      * a network opponent moves. The move goes through exactly the same validation and
@@ -712,6 +611,125 @@ public class GamePanel extends JPanel implements ActionListener{
         this.finishTurn(played);
         return true;
     }
+    /** works out every square the given piece may legally move to, and remembers it
+     * until the piece is put down again
+     * @param p             the piece that has just been picked up
+     */
+    private void cacheLegalTargets(Piece p){
+
+        for(int row = 0; row < 8; row++){
+            for(int col = 0; col < 8; col++){
+                legalTargets[row][col] = position.isLegalMove(p, row, col);
+            }
+        }
+
+        showingTargets = true;
+    }
+    /** returns true when a square is occupied by something other than the piece being
+     * held. The held piece is excluded because while it is being dragged its row and
+     * column are wherever the cursor is, not where it really stands.
+     * @param row           row being checked
+     * @param col           column being checked
+     */
+    private boolean occupiedByOther(int row, int col){
+
+        for(Piece p : pieces){
+            if(p != currentPiece && p.getRow() == row && p.getCol() == col){
+                return true;
+            }
+        }
+
+        return false;
+    }
+    /** marks every square the held piece may move to. An empty square gets a dot and a
+     * square with something to take gets a ring round it, so that the player can see
+     * at a glance which moves win material.
+     * @param g2            provides the methods to draw with
+     */
+    private void drawLegalTargets(Graphics2D g2){
+
+        if(!showingTargets || currentPiece == null){
+            return;
+        }
+
+        g2.setColor(TARGET_COLOR);
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.28f));
+
+        for(int row = 0; row < 8; row++){
+            for(int col = 0; col < 8; col++){
+                if(!legalTargets[row][col]){
+                    continue;
+                }
+
+                if(this.occupiedByOther(row, col)){
+                    g2.setStroke(new BasicStroke(7f));
+                    g2.drawOval(col * TILE + 5, row * TILE + 5, TILE - 10, TILE - 10);
+                } else{
+                    int size = TILE / 3;
+                    g2.fillOval(col * TILE + (TILE - size) / 2, row * TILE + (TILE - size) / 2, size, size);
+                }
+            }
+        }
+
+        g2.setStroke(new BasicStroke(1f));
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1f));
+    }
+    /** tints the two squares of the move just played, so that a move made by the bot
+     * or by the other player is not something the eye has to hunt for
+     * @param g2            provides the methods to draw with
+     */
+    private void drawLastMove(Graphics2D g2){
+
+        if(lastMove == null){
+            return;
+        }
+
+        g2.setColor(LAST_MOVE_COLOR);
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.45f));
+        g2.fillRect(lastMove.getFromCol() * TILE, lastMove.getFromRow() * TILE, TILE, TILE);
+        g2.fillRect(lastMove.getToCol() * TILE, lastMove.getToRow() * TILE, TILE, TILE);
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1f));
+    }
+    /** writes a message in the empty strip beside the board while the bot is working.
+     * A pause of several seconds with nothing moving on screen reads as a program that
+     * has frozen, not as one that is thinking, so something has to be moving.
+     * @param g2            provides the methods to draw with
+     */
+    private void drawStatus(Graphics2D g2){
+
+        if(engine == null || !engineThinking){
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+
+        //a slow breath in and out, so the message is obviously alive
+        float pulse = 0.45f + 0.55f * (float)((Math.sin(now / 210.0) + 1.0) / 2.0);
+        int dots = (int)((now / 420) % 4);
+
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pulse));
+        g2.setColor(Color.WHITE);
+        g2.fillOval(TILE * 8 + 14, TILE * 3 + 24, 14, 14);
+
+        g2.setFont(STATUS_FONT);
+
+        int textX = TILE * 8 + 36;
+        int textY = TILE * 3 + 36;
+
+        g2.drawString("Thinking", textX, textY);
+
+        StringBuilder trail = new StringBuilder();
+        for(int i = 0; i < dots; i++){
+            trail.append(".");
+        }
+
+        //the dots are drawn past the end of the word rather than added to it, so that
+        //the word itself does not shuffle left and right as they come and go
+        int wordWidth = g2.getFontMetrics().stringWidth("Thinking");
+        g2.drawString(trail.toString(), textX + wordWidth + 2, textY);
+
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1f));
+    }
     /** lights a square up so that it fades back to the board colour. Squares off the
      * edge of the board are ignored, because a piece can be dropped outside the
      * window and the square it was dropped on then does not exist.
@@ -750,6 +768,119 @@ public class GamePanel extends JPanel implements ActionListener{
 
         g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1f));
     }
+    /** returns true when the person at the mouse is allowed to pick a piece up. In a
+     * game between two people this is always true, which is what keeps that game
+     * behaving exactly as it always has. */
+    private boolean isHumanTurn(){
+        if(engine == null){
+            return true;
+        }
+
+        return config.isHumanTurn(currentColor) && !engineThinking;
+    }
+    /** starts the bot thinking when it is its turn and it is not already busy */
+    private void maybeStartEngine(){
+
+        if(engine == null || engineThinking || promotion || checkmate || stalemate){
+            return;
+        }
+
+        if(!config.isBotTurn(currentColor)){
+            return;
+        }
+
+        //taking a copy here, on the event thread, is what keeps the thinking thread
+        //away from the board being drawn
+        Position snapshot = position.copy();
+        snapshot.setSideToMove(currentColor);
+
+        //decide now how long this move should appear to take, so that the pause covers
+        //the thinking rather than being added on after it. A level that searches for a
+        //second should not feel a second slower than one that searches for a tenth.
+        Difficulty level = config.getDifficulty();
+        int spread = level.getMaxPauseMillis() - level.getMinPauseMillis();
+        long pause = level.getMinPauseMillis();
+
+        if(spread > 0){
+            pause += pauseRandom.nextInt(spread + 1);
+        }
+
+        playHeldMoveAt = System.currentTimeMillis() + pause;
+
+        searchToken++;
+        engineThinking = true;
+        heldMove = null;
+        engine.think(snapshot, searchToken);
+    }
+    /** plays any move the thinking thread has finished. Runs on the event thread, so
+     * the board is still only ever touched from one place. */
+    private void drainEngineReplies(){
+
+        if(engine == null){
+            return;
+        }
+
+        ChessEngine.Reply reply = engine.poll();
+
+        while(reply != null){
+
+            //an answer about a board that has since moved on is simply dropped
+            if(reply.getToken() != searchToken){
+                reply = engine.poll();
+                continue;
+            }
+
+            //the move is not played yet. It waits until the bot has appeared to think
+            //for as long as it decided to when the search started, which is almost
+            //always longer than the search actually took
+            heldMove = reply.getMove();
+
+            if(heldMove == null){
+                engineThinking = false;
+            }
+
+            reply = engine.poll();
+        }
+    }
+    /** plays the move the bot settled on, once it has appeared to think for long
+     * enough. Doing it from the game loop costs nothing, because the loop is already
+     * running sixty times a second. */
+    private void playHeldMove(){
+
+        if(heldMove == null || System.currentTimeMillis() < playHeldMoveAt){
+            return;
+        }
+
+        Move chosen = heldMove;
+        heldMove = null;
+        engineThinking = false;
+
+        if(checkmate || stalemate || promotion || !config.isBotTurn(currentColor)){
+            return;
+        }
+
+        if(!this.applyMove(chosen)){
+            //the bot produced a move the game will not accept. Rather than leave the
+            //board frozen waiting for it, play something legal and say so loudly
+            System.err.println("engine returned an unplayable move: " + chosen);
+
+            ArrayList<Move> legal = this.legalMoves(currentColor);
+
+            if(!legal.isEmpty()){
+                this.applyMove(legal.get(0));
+            }
+        }
+    }
+    /** returns true while the bot is thinking, which lets the handover be tested */
+    public boolean isEngineThinking(){
+        return engineThinking;
+    }
+    /** stops the bot for good, for when the window is closing */
+    public void shutdownEngine(){
+        if(engine != null){
+            engine.shutdown();
+        }
+    }
     /** returns how many squares are currently lit, which lets the effect be tested
      * without having to look at the screen */
     public int getFlashCount(){
@@ -760,13 +891,7 @@ public class GamePanel extends JPanel implements ActionListener{
      * @param col           column being looked at
      */
     private Piece pieceAt(int row, int col){
-        for(Piece p : pieces){
-            if(p.getRow() == row && p.getCol() == col){
-                return p;
-            }
-        }
-
-        return null;
+        return position.pieceAt(row, col);
     }
     /** registers something to be told about every move as it finishes
      * @param observer          the observer to notify, or null to stop notifying
@@ -835,6 +960,10 @@ public class GamePanel extends JPanel implements ActionListener{
 
         board.draw(g2);
 
+        //the move just played sits lowest, so that a check flash drawn next is still
+        //clearly on top of it
+        this.drawLastMove(g2);
+
         //lit squares go on top of the board but underneath the pieces, so that a
         //flash reads as a glow behind the piece rather than a tint over it
         this.drawFlashes(g2);
@@ -843,6 +972,10 @@ public class GamePanel extends JPanel implements ActionListener{
         for(Piece p : simPieces){
             p.draw(g2);
         }
+
+        //the move markers go over the pieces, so that the ring round a piece that can
+        //be taken is not hidden by the piece itself
+        this.drawLegalTargets(g2);
         //paints the square piece is hovered over if its a valid move
         if(currentPiece != null) {
             if(currentPiece.isValidMove(currentPiece.getRow(), currentPiece.getCol()) && !this.checkedSquare(currentPiece) && !kingCanGetCaptured()){
@@ -879,6 +1012,8 @@ public class GamePanel extends JPanel implements ActionListener{
         }
     }
 }
+        this.drawStatus(g2);
+
         } finally{
             g2.dispose();
         }
@@ -895,6 +1030,10 @@ public class GamePanel extends JPanel implements ActionListener{
     /** return the pieces */
     public static ArrayList<Piece> getPieces(){
         return simPieces;
+    }
+    /** returns the board being played on, so that a search can take a copy of it */
+    public static Position getPosition(){
+        return position;
     }
     public static int getCurrentColor() {
         return currentColor;

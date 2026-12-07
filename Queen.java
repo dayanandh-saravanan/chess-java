@@ -70,7 +70,22 @@ public class Queen extends Piece {
     public BufferedImage getImage(){
         return image;
     }
+    
+    /** builds a queen standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the queen being copied
+     */
+    protected Queen(Queen other){
+        super(other);
+        this.image = other.image;
     }
+    /** returns an identical queen belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new Queen(this);
+    }
+}
     
     
 

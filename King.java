@@ -38,7 +38,7 @@ public class King extends Piece {
                 return true;
             }
         if(newRow == this.getPrevRow() && newCol == this.getPrevCol() + 2 && !pieceOnStraightLine(newRow, newCol) && this.capturedPiece(newRow, newCol) == null && !this.hasMoved()){
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() + 3 && !p.hasMoved() && p instanceof Rook){
                     return true;
                 }
@@ -52,7 +52,7 @@ public class King extends Piece {
             Piece knightSquare = null;
             Piece cornerRook = null;
 
-            for(Piece p : GamePanel.getPieces()){
+            for(Piece p : this.board()){
                 if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() - 3){
                     knightSquare = p;
                 }
@@ -80,14 +80,14 @@ public class King extends Piece {
     public Piece getCastlingPiece(int newRow, int newCol){
         if(this.isValidMove(newRow, newCol)){
             if(newCol == this.getPrevCol() + 2){
-                for(Piece p : GamePanel.getPieces()){
+                for(Piece p : this.board()){
                     if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() + 3 && !p.hasMoved()){
                         return p;
                     }
                 }
             }
             if(newCol == this.getPrevCol() - 2){
-                for(Piece p : GamePanel.getPieces()){
+                for(Piece p : this.board()){
                     if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() - 4 && !p.hasMoved()){
                         return p;
                     }
@@ -98,4 +98,19 @@ public class King extends Piece {
     }
     
 
+
+    /** builds a king standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the king being copied
+     */
+    protected King(King other){
+        super(other);
+        this.image = other.image;
+    }
+    /** returns an identical king belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new King(this);
+    }
 }

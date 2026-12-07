@@ -35,7 +35,7 @@ public class Pawn extends Piece{
 
                     }
                     if((newCol == this.getPrevCol() + 1 || newCol == this.getPrevCol() - 1) && newRow == this.getPrevRow() - 1){
-                        for(Piece p : GamePanel.getPieces()){
+                        for(Piece p : this.board()){
                             if(p.getCol() == newCol && p.getRow() == this.getPrevRow() && p.getJumpedTwo()){
                                 this.setTargetPiece(p);
                                 return true;
@@ -51,7 +51,7 @@ public class Pawn extends Piece{
                         }
                     }
                     if((newCol == this.getPrevCol() + 1 || newCol == this.getPrevCol() - 1) && newRow == this.getPrevRow() + 1){
-                        for(Piece p : GamePanel.getPieces()){
+                        for(Piece p : this.board()){
                             if(p.getCol() == newCol && p.getRow() == this.getPrevRow() && p.getJumpedTwo()){
                                 this.setTargetPiece(p);
                                 return true;
@@ -86,4 +86,19 @@ public class Pawn extends Piece{
     }
 
 
+
+    /** builds a pawn standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the pawn being copied
+     */
+    protected Pawn(Pawn other){
+        super(other);
+        this.image = other.image;
+    }
+    /** returns an identical pawn belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new Pawn(this);
+    }
 }
