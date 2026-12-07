@@ -58,6 +58,21 @@ public class Knight extends Piece {
     }
 
     
+    
+    /** builds a knight standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the knight being copied
+     */
+    protected Knight(Knight other){
+        super(other);
+        this.image = other.image;
     }
+    /** returns an identical knight belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new Knight(this);
+    }
+}
     
 

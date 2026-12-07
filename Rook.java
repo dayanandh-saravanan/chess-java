@@ -63,4 +63,19 @@ public class Rook extends Piece {
         return image;
     }
 
+
+    /** builds a rook standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the rook being copied
+     */
+    protected Rook(Rook other){
+        super(other);
+        this.image = other.image;
+    }
+    /** returns an identical rook belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new Rook(this);
+    }
 }

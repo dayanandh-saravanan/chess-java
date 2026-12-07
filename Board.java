@@ -22,12 +22,12 @@ public class Board {
         for(int i = 0; i < 8; i++){
             for(int j = 0; j < 8; j++){
 
-            if(color){
+            if(!color){
                 g2.setColor(new Color(79, 121, 66));
-                color = false;
+                color = true;
             } else{
                 g2.setColor(Color.WHITE);
-                color  = true;
+                color  = false;
             }
                 g2.fillRect(j*75, i*75, 75, 75);
             }

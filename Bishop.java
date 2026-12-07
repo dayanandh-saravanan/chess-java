@@ -47,4 +47,19 @@ public class Bishop extends Piece{
     }
 
     
+
+    /** builds a bishop standing exactly where another one stands. The normal
+     * constructor is deliberately not used, because it would look the image up again;
+     * the copy constructor shares the one already decoded.
+     * @param other         the bishop being copied
+     */
+    protected Bishop(Bishop other){
+        super(other);
+        this.image = other.image;
+    }
+    /** returns an identical bishop belonging to no board yet */
+    @Override
+    public Piece copy(){
+        return new Bishop(this);
+    }
 }
