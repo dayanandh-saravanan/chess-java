@@ -54,6 +54,15 @@ public class GamePanel extends JPanel implements ActionListener{
     private Move pendingMove;
     /** notified whenever a move finishes, so a network opponent or a log can be fed */
     private MoveObserver moveObserver;
+    /** squares that are currently lit up and fading back to the board colour */
+    private ArrayList<Flash> flashes = new ArrayList<Flash>();
+
+    /** how long a square stays lit before it has fully faded, in milliseconds */
+    public static final long FLASH_MILLIS = 450;
+    /** how opaque a square is at the instant it lights up */
+    public static final float FLASH_ALPHA = 0.6f;
+    /** the colour a square is lit with to warn the player */
+    public static final Color FLASH_COLOR = new Color(220, 40, 40);
 
     /** notified when a move has been fully applied to the board */
     public interface MoveObserver {
@@ -188,6 +197,12 @@ public class GamePanel extends JPanel implements ActionListener{
 
                     if(p.getColor() == currentColor && p.getRow() == mouse.getY() / 75 && p.getCol() == mouse.getX() / 75){
                         currentPiece = p;
+                        //a piece that has only just been picked up has not been
+                        //validated anywhere yet. Without clearing this, a click
+                        //shorter than one tick of the game loop never reaches
+                        //movePiece, and the release would reuse the previous
+                        //move's result and hand the turn over for free.
+                        validSquare = false;
                     }
                     
                 }
@@ -211,9 +226,15 @@ public class GamePanel extends JPanel implements ActionListener{
                         this.finishTurn(played);
                     }
                 } else{
+                    //read the square the player actually dropped on before
+                    //revertMove puts the piece back where it came from
+                    int attemptedRow = currentPiece.getRow();
+                    int attemptedCol = currentPiece.getCol();
+
                     soundEffect.setFile(".//sfx//illegal.wav");
                     if(!(currentPiece.getRowBasedOnX(mouse.getX()) == currentPiece.getPrevRow() && currentPiece.getColBasedOnY(mouse.getY()) == currentPiece.getPrevCol())){
                         soundEffect.play();
+                        this.flashSquare(attemptedRow, attemptedCol, FLASH_MILLIS);
                     }
                     this.revertMove(currentPiece);
                     currentPiece = null;
@@ -418,6 +439,21 @@ public class GamePanel extends JPanel implements ActionListener{
             soundEffect.setFile(".//sfx//game-end.wav");
         } else if(inCheck){
             soundEffect.setFile(".//sfx//move-check.wav");
+        }
+
+        if(inCheck){
+            Piece king = this.findKing(currentColor);
+
+            if(king != null){
+                //a mated king stays lit, so the final position reads as final
+                long duration = FLASH_MILLIS;
+
+                if(checkmate){
+                    duration = Flash.HOLD;
+                }
+
+                this.flashSquare(king.getRow(), king.getCol(), duration);
+            }
         }
 
         soundEffect.play();
@@ -676,6 +712,49 @@ public class GamePanel extends JPanel implements ActionListener{
         this.finishTurn(played);
         return true;
     }
+    /** lights a square up so that it fades back to the board colour. Squares off the
+     * edge of the board are ignored, because a piece can be dropped outside the
+     * window and the square it was dropped on then does not exist.
+     * @param row               row of the square to light
+     * @param col               column of the square to light
+     * @param durationMillis    how long the fade lasts, or Flash.HOLD to stay lit
+     */
+    private void flashSquare(int row, int col, long durationMillis){
+
+        if(row < 0 || row > 7 || col < 0 || col > 7){
+            return;
+        }
+
+        flashes.add(new Flash(row, col, durationMillis, FLASH_ALPHA, FLASH_COLOR));
+    }
+    /** draws every square that is currently lit, dropping the ones that have
+     * finished fading. The composite is put back to fully opaque afterwards so
+     * that the pieces drawn next are not affected.
+     * @param g2            provides the methods to draw with
+     */
+    private void drawFlashes(Graphics2D g2){
+
+        long now = System.currentTimeMillis();
+
+        for(int i = flashes.size() - 1; i >= 0; i--){
+            if(flashes.get(i).isExpiredAt(now)){
+                flashes.remove(i);
+            }
+        }
+
+        for(Flash f : flashes){
+            g2.setColor(f.getColor());
+            g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, f.alphaAt(now)));
+            g2.fillRect(f.getCol() * TILE, f.getRow() * TILE, TILE, TILE);
+        }
+
+        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1f));
+    }
+    /** returns how many squares are currently lit, which lets the effect be tested
+     * without having to look at the screen */
+    public int getFlashCount(){
+        return flashes.size();
+    }
     /** returns the piece standing on a square, or null when the square is empty
      * @param row           row being looked at
      * @param col           column being looked at
@@ -755,6 +834,10 @@ public class GamePanel extends JPanel implements ActionListener{
         g2.scale(scale, scale);
 
         board.draw(g2);
+
+        //lit squares go on top of the board but underneath the pieces, so that a
+        //flash reads as a glow behind the piece rather than a tint over it
+        this.drawFlashes(g2);
 
         //pieces
         for(Piece p : simPieces){
