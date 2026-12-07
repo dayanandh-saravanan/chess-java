@@ -46,18 +46,23 @@ public class King extends Piece {
         }
 
         if(newRow == this.getPrevRow() && newCol == this.getPrevCol() - 2 && !this.hasMoved() && !pieceOnStraightLine(newRow, newCol) && this.capturedPiece(newRow, newCol) == null){
-            Piece p1 = null;
-            Piece p2 = null;
+            //the knight's square must be empty and the corner rook must be unmoved.
+            //both squares have to be scanned in full before deciding, otherwise the
+            //answer depends on which order the pieces happen to sit in the list.
+            Piece knightSquare = null;
+            Piece cornerRook = null;
+
             for(Piece p : GamePanel.getPieces()){
                 if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() - 3){
-                    p1 = p;
+                    knightSquare = p;
                 }
                 if(p.getRow() == this.getPrevRow() && p.getCol() == this.getPrevCol() - 4 && !p.hasMoved() && p instanceof Rook){
-                    p2 = p;
+                    cornerRook = p;
                 }
-                if(p1 == null && p2 != null){
-                    return true;
-                }
+            }
+
+            if(knightSquare == null && cornerRook != null){
+                return true;
             }
         }
             

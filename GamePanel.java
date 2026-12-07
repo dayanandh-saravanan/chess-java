@@ -36,8 +36,6 @@ public class GamePanel extends JPanel implements ActionListener{
     private MouseListener mouse;
     /** the rook piece that is getting castled */
     private Piece castlingPiece;
-    /** checks if a piece can move */
-    private boolean canMove;
     /** checks if a square is valid */
     private boolean validSquare;
     /** checks if a pawn can promote */
@@ -46,9 +44,25 @@ public class GamePanel extends JPanel implements ActionListener{
     private boolean checkmate;
     /** checks if the game ended in a draw */
     private boolean stalemate;
-    /** the piece that is checking the king */
-    private Piece checkingPiece;
-    
+    /** true when the move just simulated took a piece, used only to pick a sound */
+    private boolean simulatedCapture;
+    /** true when the move just simulated was a castle, used only to pick a sound */
+    private boolean simulatedCastle;
+    /** every move played so far, oldest first */
+    private ArrayList<Move> history = new ArrayList<Move>();
+    /** the move a pawn is in the middle of promoting on, held until the player picks a piece */
+    private Move pendingMove;
+    /** notified whenever a move finishes, so a network opponent or a log can be fed */
+    private MoveObserver moveObserver;
+
+    /** notified when a move has been fully applied to the board */
+    public interface MoveObserver {
+        /** called with the completed move
+         * @param move          the move that was just played
+         */
+        void onMove(Move move);
+    }
+
 
     //piece color
     public static final int WHITE = 0;
@@ -131,11 +145,16 @@ public class GamePanel extends JPanel implements ActionListener{
      * The board keeps its aspect ratio, so any leftover space becomes a border.
      */
     private void updateViewTransform(){
-        scale = Math.min(this.getWidth() / (double) BASE_WIDTH, this.getHeight() / (double) BASE_HEIGHT);
-
-        if(scale <= 0){
+        if(this.getWidth() <= 0 || this.getHeight() <= 0){
+            //the panel has not been laid out yet, so draw at native size
             scale = 1.0;
+            offsetX = 0;
+            offsetY = 0;
+            mouse.setViewTransform(scale, offsetX, offsetY);
+            return;
         }
+
+        scale = Math.min(this.getWidth() / (double) BASE_WIDTH, this.getHeight() / (double) BASE_HEIGHT);
 
         offsetX = (int)((this.getWidth() - BASE_WIDTH * scale) / 2);
         offsetY = (int)((this.getHeight() - BASE_HEIGHT * scale) / 2);
@@ -180,178 +199,191 @@ public class GamePanel extends JPanel implements ActionListener{
         if(!mouse.isPressed()){
             if(currentPiece != null){
                 if(validSquare){
-                this.copyPieces(simPieces, pieces);
-                currentPiece.update();
-                if(currentPiece instanceof King){
-                    if(castlingPiece != null){
-                        castlingPiece.setPrevCol(5);
-                        castlingPiece.update();
-                        
-                    }
-                }
-                if(isKingInCheck() && isCheckmate()){
-                    checkmate = true;
-                    soundEffect.setFile(".//sfx/game-end.wav");
-
-                    soundEffect.play();
-                } else if(isStalemate() && !isKingInCheck()){
-                    stalemate = true;
-                    soundEffect.setFile(".//sfx/game-end.wav");
-
-                    soundEffect.play();
-                } else {
-                    Piece oppKing = this.getKing(true);
-                    for(Piece p : simPieces){
-                        if(p.getColor() != oppKing.getColor()){
-                            if(p.isValidMove(oppKing.getRow(), oppKing.getCol())){
-                                soundEffect.setFile(".//sfx//move-check.wav");
-                            }
-                        }
-                    }
-
-                    soundEffect.play();
+                    //the move is legal, so finish it the same way a programmatic move would
+                    Move played = this.commitMove(currentPiece);
 
                     if(canPromote()){
+                        //the move is not finished until the player picks a promotion piece
+                        pendingMove = played;
                         promotion = true;
-                        
                     } else{
-                    currentPiece = null;
-                    if(currentColor == WHITE){
-                        currentColor = BLACK;
-                        for(Piece p : pieces){
-                            if(p.getColor() == BLACK){
-                                p.setJumpedTwo(false);
-                            }
-                        }
-                    } else{
-                        currentColor = WHITE;
-                        for(Piece p : pieces){
-                            if(p.getColor() == WHITE){
-                                p.setJumpedTwo(false);
-                            }
-                        }
+                        currentPiece = null;
+                        this.finishTurn(played);
                     }
-                }
-            }
-
-
-
-            } else{
-                copyPieces(pieces, simPieces);
-                
+                } else{
                     soundEffect.setFile(".//sfx//illegal.wav");
-                if(!(currentPiece.getRowBasedOnX(mouse.getX()) == currentPiece.getPrevRow() && currentPiece.getColBasedOnY(mouse.getY()) == currentPiece.getPrevCol())){
-                    soundEffect.play();
-                }
-                if(currentPiece instanceof King){
-                    if(castlingPiece != null){
-                        castlingPiece.setCol(castlingPiece.getPrevCol());
-                        castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-                        castlingPiece = null;               
+                    if(!(currentPiece.getRowBasedOnX(mouse.getX()) == currentPiece.getPrevRow() && currentPiece.getColBasedOnY(mouse.getY()) == currentPiece.getPrevCol())){
+                        soundEffect.play();
                     }
+                    this.revertMove(currentPiece);
+                    currentPiece = null;
                 }
-
-                currentPiece.setX(currentPiece.getXBasedOnCol(currentPiece.getPrevCol()));
-                currentPiece.setY(currentPiece.getYBasedOnRow(currentPiece.getPrevRow()));
-                currentPiece.setRow(currentPiece.getPrevRow());
-                currentPiece.setCol(currentPiece.getPrevCol());
-                currentPiece = null;
-            }
             }
         }
     }
     }
-    /** checks to see if the king is in check */
-    private boolean isKingInCheck() {
-        
-        Piece king = this.getKing(true);
+    /** puts the board back the way it was before a move was simulated
+     * @param p             the piece that was being moved
+     */
+    private void revertMove(Piece p){
+        copyPieces(pieces, simPieces);
+
+        if(p instanceof King){
+            if(castlingPiece != null){
+                castlingPiece.setCol(castlingPiece.getPrevCol());
+                castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
+                castlingPiece = null;
+            }
+        }
+
+        p.setX(p.getXBasedOnCol(p.getPrevCol()));
+        p.setY(p.getYBasedOnRow(p.getPrevRow()));
+        p.setRow(p.getPrevRow());
+        p.setCol(p.getPrevCol());
+    }
+    /** makes a simulated move permanent, updates the game status and plays the
+     * matching sound. Does not hand the turn over, because a promotion still has a
+     * piece to choose before the move counts as finished.
+     * @param p             the piece that moved
+     * @return              the move that was played
+     */
+    private Move commitMove(Piece p){
+        Move played = new Move(p.getPrevRow(), p.getPrevCol(), p.getRow(), p.getCol());
+
+        this.copyPieces(simPieces, pieces);
+        p.update();
+
+        if(p instanceof King){
+            if(castlingPiece != null){
+                castlingPiece.update();
+            }
+        }
+
+        //the rook has finished castling, so it is no longer pending
+        castlingPiece = null;
+
+        return played;
+    }
+    /** records a finished move, hands the turn to the other player and then works
+     * out where that leaves them. The status is worked out here rather than in
+     * commitMove so that a pawn which promotes has already become its new piece by
+     * the time checkmate is tested -- promoting into mate is still mate.
+     * @param played            the move that was just completed
+     */
+    private void finishTurn(Move played){
+        history.add(played);
+        this.flipTurn();
+        this.updateGameStatus();
+
+        if(moveObserver != null){
+            moveObserver.onMove(played);
+        }
+    }
+    /** hands the turn to the other player and clears the two square pawn jumps that
+     * are no longer available to be captured en passant */
+    private void flipTurn(){
+        if(currentColor == WHITE){
+            currentColor = BLACK;
+        } else{
+            currentColor = WHITE;
+        }
+
+        for(Piece p : pieces){
+            if(p.getColor() == currentColor){
+                p.setJumpedTwo(false);
+            }
+        }
+    }
+    /** checks whether a colour's king is currently under attack
+     * @param color         WHITE or BLACK
+     */
+    private boolean isInCheck(int color) {
+
+        Piece king = this.findKing(color);
+
+        if(king == null){
+            return false;
+        }
+
         for(Piece p : simPieces){
-            if(p.getColor() != king.getColor()){
-                if(p.isValidMove(king.getRow(), king.getCol())){
-                    checkingPiece = currentPiece;
-                    return true;
-                }  
+            if(p.getColor() != color && p.isValidMove(king.getRow(), king.getCol())){
+                return true;
             }
         }
-
 
         return false;
     }
     /** checks to see if the king can get captured */
     private boolean kingCanGetCaptured(){
-       Piece king = this.getKing(false);
-
-        for(Piece p : simPieces){
-            if(p.getColor() != king.getColor() && p.isValidMove(king.getRow(), king.getCol())){
-                return true;
-            }
-        }
-        return false;
+        return this.isInCheck(currentColor);
     }
-    /**returns either the current king or opponent king depending on the argument
-     * @param opponent          if true, gets opponent king, if false, gets current king
+    /**returns the king of the given colour, or null if it is not on the board
+     * @param color         WHITE or BLACK
      */
-    private Piece getKing(boolean opponent) {
-        Piece king = null;
+    private Piece findKing(int color) {
         for(Piece p : simPieces){
-            if(opponent){
-                if(p instanceof King && p.getColor() != currentColor){
-                    king = p;
-                }
-        } else{
-          
-            if(p instanceof King && p.getColor() == currentColor){
-                king = p;
+            if(p instanceof King && p.getColor() == color){
+                return p;
             }
-            
         }
+
+        return null;
     }
-    return king;
+    /** returns the colour whose turn it is not */
+    private static int opponentOf(int color){
+        if(color == WHITE){
+            return BLACK;
+        }
+
+        return WHITE;
     }
     /** changes pawn to promoting piece and plays sound accordingly */
     private void promotingPiece() {
         if(mouse.isPressed()){
             for(Piece p : promotionPieces){
                 if((p.getCol() == ((mouse.getX() / 75))) && (p.getRow() == (mouse.getY() / 75))){
+                    char chosen = 0;
                     switch(p.getType()){
-                        case "Queen": simPieces.add(new Queen(currentColor, currentPiece.getRow(), currentPiece.getCol()));
-                                soundEffect.setFile(".//sfx//promote.wav");    
-                            break;
-                        case "Rook": simPieces.add(new Rook(currentColor, currentPiece.getRow(), currentPiece.getCol()));
-                                soundEffect.setFile(".//sfx//promote.wav");    
-                            break; 
-                        case "Bishop": simPieces.add(new Bishop(currentColor, currentPiece.getRow(), currentPiece.getCol()));
-                                soundEffect.setFile(".//sfx//promote.wav");    
-                            break;
-                        case "Knight": simPieces.add(new Knight(currentColor, currentPiece.getRow(), currentPiece.getCol()));
-                                soundEffect.setFile(".//sfx//promote.wav");
-                            break;
-                        default: 
+                        case "Queen":   chosen = 'q'; break;
+                        case "Rook":    chosen = 'r'; break;
+                        case "Bishop":  chosen = 'b'; break;
+                        case "Knight":  chosen = 'n'; break;
+                        default:
                             break;
                     }
-                    simPieces.remove(currentPiece);
-                    soundEffect.play();
-                    copyPieces(simPieces, pieces);
-                    currentPiece = null;
-                    promotion = false;
-                    if(currentColor == WHITE){
-                        currentColor = BLACK;
-                        
-                            if(p.getColor() == BLACK){
-                                p.setJumpedTwo(false);
-                            }
-                        
-                    } else{
-                        currentColor = WHITE;
-                       
-                            if(p.getColor() == WHITE){
-                                p.setJumpedTwo(false);
-                            }
-            
+
+                    if(chosen != 0){
+                        this.promoteTo(currentPiece, chosen);
+                        Move played = pendingMove.withPromotion(chosen);
+                        pendingMove = null;
+                        currentPiece = null;
+                        promotion = false;
+                        this.finishTurn(played);
                     }
                 }
             }
         }
+    }
+    /** swaps a pawn that has reached the back rank for the piece it promoted to
+     * @param pawn              the pawn being promoted
+     * @param type              'q', 'r', 'b' or 'n'
+     */
+    private void promoteTo(Piece pawn, char type){
+        Piece promoted;
+
+        switch(type){
+            case 'r': promoted = new Rook(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
+            case 'b': promoted = new Bishop(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
+            case 'n': promoted = new Knight(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
+            default:  promoted = new Queen(pawn.getColor(), pawn.getRow(), pawn.getCol()); break;
+        }
+
+        simPieces.add(promoted);
+        simPieces.remove(pawn);
+        copyPieces(simPieces, pieces);
+
+        soundEffect.setFile(".//sfx//promote.wav");
+        soundEffect.play();
     }
     /**checks if the king is tring to move to a square that would put it in check
      * @param p         the king piece
@@ -366,198 +398,118 @@ public class GamePanel extends JPanel implements ActionListener{
         }
         return false;
     }
-    /** checks to see if the game resulted in stalemate */
-    private boolean isStalemate(){
+    /** works out whether the side to move has run out of legal replies, and records
+     * checkmate or stalemate accordingly. Checkmate and stalemate are the same
+     * question -- "is there any legal move?" -- separated only by whether the king
+     * is currently under attack, so both are answered by generating moves rather
+     * than by trying to reason about the geometry of the checking piece.
+     */
+    private void updateGameStatus(){
 
-        int numPieces = 0;
-        for(Piece p : simPieces){
-            if(p.getColor() != currentColor){
-                numPieces++;
+        boolean inCheck = this.isInCheck(currentColor);
+        boolean canStillMove = this.hasLegalMove(currentColor);
+
+        if(!canStillMove){
+            if(inCheck){
+                checkmate = true;
+            } else{
+                stalemate = true;
             }
+            soundEffect.setFile(".//sfx//game-end.wav");
+        } else if(inCheck){
+            soundEffect.setFile(".//sfx//move-check.wav");
         }
 
-        if(numPieces == 1){
-            if(!this.canKingMove(this.getKing(true))){
-                return true;
+        soundEffect.play();
+    }
+    /** returns true when the given colour has at least one legal move available.
+     * Every piece is offered every square, and the move is legal only if the board
+     * that results is one where that colour's own king is not under attack.
+     * @param color         WHITE or BLACK
+     */
+    private boolean hasLegalMove(int color){
+
+        ArrayList<Piece> candidates = new ArrayList<Piece>(pieces);
+
+        for(Piece p : candidates){
+            if(p.getColor() != color){
+                continue;
+            }
+
+            for(int row = 0; row < 8; row++){
+                for(int col = 0; col < 8; col++){
+                    if(this.isLegalMove(p, row, col)){
+                        return true;
+                    }
+                }
             }
         }
 
         return false;
     }
-    /** checks if the king is in checkmate */
-    private boolean isCheckmate(){
+    /** asks whether a move is legal without leaving any trace of having asked, so
+     * that it is safe to call in a loop over every square of the board
+     * @param p             the piece being tested
+     * @param toRow         row it would move to
+     * @param toCol         column it would move to
+     */
+    private boolean isLegalMove(Piece p, int toRow, int toCol){
 
-        Piece king = this.getKing(true);
+        int saveRow = p.getRow();
+        int saveCol = p.getCol();
 
-        if(canKingMove(king)){
-            return false;
-        } else{
-            int rowDiff = Math.abs(checkingPiece.getRow() - king.getRow());
-            int colDiff = Math.abs(checkingPiece.getCol() - king.getCol());
+        boolean legal = this.trySimulate(p, toRow, toCol);
 
-            if(rowDiff == 0){
-                if(checkingPiece.getCol() < king.getCol()){
-                    for(int i = checkingPiece.getCol(); i < king.getCol(); i++){
-                        for(Piece p : simPieces){
-                            if(p != king && p.isValidMove(checkingPiece.getRow(), i)){
-                                return false;
-                            }
-                        }
-                    }
-                } else{
-                    for(int i = checkingPiece.getCol(); i > king.getCol(); i--){
-                        for(Piece p : simPieces){
-                            if(p != king && p.isValidMove(checkingPiece.getRow(), i)){
-                                return false;
-                            }
-                        }
-                    }
-                }
-            } else if(colDiff == 0){
-                if(checkingPiece.getRow() < king.getRow()){
-                    for(int i = checkingPiece.getRow(); i < king.getRow(); i++){
-                        for(Piece p : simPieces){
-                            if(p != king && p.isValidMove(i, checkingPiece.getCol())){
-                                return false;
-                            }
-                        }
-                    }
-                } else{
-                    for(int i = checkingPiece.getRow(); i > king.getRow(); i--){
-                        for(Piece p : simPieces){
-                            if(p != king && p.isValidMove(i, checkingPiece.getCol())){
-                                return false;
-                            }
-                        }
-                    }
-                }
-            } else if(rowDiff == colDiff){
-                if(checkingPiece.getRow() < king.getRow()){
-                    if(checkingPiece.getCol() < king.getCol()){
-                        int row = checkingPiece.getRow();
-                        for(int i = checkingPiece.getCol(); i < king.getCol(); i++){
-                            
-                            for(Piece p : simPieces){
-                                if(p != king && p.getColor() != currentColor && p.isValidMove(row, i)){
-                                    return false;
-                                }
-                            }
-                            row++;
-                        }
-                    }else{
-                        int row = checkingPiece.getRow();
-                        for(int i = checkingPiece.getCol(); i > king.getCol(); i--){
-                            
-                            for(Piece p : simPieces){
-                                if(p != king && p.getColor() != currentColor && p.isValidMove(row, i)){
-                                    return false;
-                                }
-                            }
-                            row++;
-                        }
-                    }
-                } else{
-                    if(checkingPiece.getCol() < king.getCol()){
-                        int row = checkingPiece.getRow();
-                        for(int i = checkingPiece.getCol(); i < king.getCol(); i++){
-                            
-                            for(Piece p : simPieces){
-                                if(p != king && p.getColor() != currentColor && p.isValidMove(row, i)){
-                                    return false;
-                                }
-                            }
-                            row--;
-                        }
-                    } else {
-                        int row = checkingPiece.getRow();
-                        for(int i = checkingPiece.getCol(); i > king.getCol(); i--){
-                            
-                            for(Piece p : simPieces){
-                                if(p != king && p.getColor() != currentColor && p.isValidMove(row, i)){
-                                    return false;
-                                }
-                            }
-                            row--;
-                        }
-                    }
-                }
-            } else {
-                for(Piece p : simPieces){
-                    if(p != king && p.getColor() != currentColor && p.isValidMove(checkingPiece.getRow(), checkingPiece.getCol())){
-                        return false;
-                    }
-                }
-            }
+        this.undoSimulation(p, saveRow, saveCol);
+
+        return legal;
+    }
+    /** puts the board back exactly as it was before a simulation was run
+     * @param p             the piece that was being tested
+     * @param saveRow       the row it was standing on
+     * @param saveCol       the column it was standing on
+     */
+    private void undoSimulation(Piece p, int saveRow, int saveCol){
+
+        if(castlingPiece != null){
+            castlingPiece.setCol(castlingPiece.getPrevCol());
+            castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
+            castlingPiece = null;
         }
 
-        return true;
+        p.setRow(saveRow);
+        p.setCol(saveCol);
 
-    }
-    /** checks if the king can move
-     * @param king          the king piece
-     */
-    private boolean canKingMove(Piece king){
-
-            if(isValidMove(king, -1, -1)){
-                return true;
-            }
-            if(isValidMove(king, -1, 0)){
-                return true;
-            }
-            if(isValidMove(king, 1, -1)){
-                return true;
-            }
-            if(isValidMove(king, 0, -1)){
-                return true;
-            }
-            if(isValidMove(king, 0, 1)){
-                return true;
-            }
-            if(isValidMove(king, 1, -1)){
-                return true;
-            }
-            if(isValidMove(king, 1, 0)){
-                return true;
-            }
-            if(isValidMove(king, 1, 1)){
-                return true;
-            }
-
-        return false;
-    }
-    /**checks if any of the 8 possible moves a king can make are valid
-     * @param king          the king piece
-     * @param row           this value is added to the original row to account for every possible move a king can make
-     * @param col           this value is added to the orignal col to account for every possible move a king can make
-     */
-    private boolean isValidMove(Piece king, int row, int col){
-        boolean valid = false;
-        
-        king.setRow(king.getRow() + row);
-        king.setCol(king.getCol() + col);
-
-        if(king.isValidMove(king.getRow(), king.getCol())){
-            if(king.getTargetPiece() != null){
-                simPieces.remove(king.getTargetPiece());
-            }
-            if(checkedSquare(king) == false){
-                valid = true;
-            }
-        }
-        king.setX(king.getXBasedOnCol(king.getPrevCol()));
-        king.setY(king.getYBasedOnRow(king.getPrevRow()));
-        king.setRow(king.getPrevRow());
-        king.setCol(king.getPrevCol());
         copyPieces(pieces, simPieces);
+    }
+    /** returns true when a square is attacked by the opponent of the given king,
+     * worked out by standing the king on it and seeing if it would be in check.
+     * Used to stop a king castling out of, through, or into an attacked square.
+     * @param king          the king that wants to stand there
+     * @param row           row being tested
+     * @param col           column being tested
+     */
+    private boolean squareAttacked(Piece king, int row, int col){
 
-        return valid;
+        int saveRow = king.getRow();
+        int saveCol = king.getCol();
+
+        king.setRow(row);
+        king.setCol(col);
+
+        boolean attacked = this.isInCheck(king.getColor());
+
+        king.setRow(saveRow);
+        king.setCol(saveCol);
+
+        return attacked;
     }
 
     /** checks if the king can castle, if it can, updates the board accordingly  */
-    private void castlingCheck(){
-        if(currentPiece instanceof King){
-            castlingPiece = ((King)(currentPiece)).getCastlingPiece(currentPiece.getRowBasedOnX(mouse.getX()), currentPiece.getColBasedOnY(mouse.getY()));
-            
+    private void castlingCheck(Piece p, int toRow, int toCol){
+        if(p instanceof King){
+            castlingPiece = ((King)(p)).getCastlingPiece(toRow, toCol);
+
             if(castlingPiece != null){
                 if(castlingPiece.getCol() == 0){
                     castlingPiece.setCol(3);
@@ -567,7 +519,6 @@ public class GamePanel extends JPanel implements ActionListener{
                     
                 }
             castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
-            soundEffect.setFile(".//sfx//castle.wav");
             }
 
             
@@ -575,69 +526,212 @@ public class GamePanel extends JPanel implements ActionListener{
     }
     /** moves the piece, simulates what the board will look like before the move is confirmed */
     private void movePiece(){
-        
-        soundEffect.setFile(".//sfx//move-self.wav");
-    
-        canMove = false;
-        validSquare = false;
+        //the piece follows the cursor while it is being dragged, which is purely
+        //visual; the square it counts as being on comes from its x and y
+        currentPiece.setX(mouse.getX() - 50);
+        currentPiece.setY(mouse.getY() - 50);
+
+        int toRow = currentPiece.getRowBasedOnX(mouse.getX() - 50);
+        int toCol = currentPiece.getColBasedOnY(mouse.getY() - 50);
+
+        validSquare = this.simulateMove(currentPiece, toRow, toCol);
+    }
+    /** works out what the board would look like if a piece moved to a square, writing
+     * the result into simPieces, and reports whether that move is actually legal.
+     * Nothing is made permanent here, so a caller is free to throw the result away.
+     * Only row and column are touched, never x and y, so that a dragged piece can
+     * keep following the cursor while this runs.
+     * @param p             the piece being moved
+     * @param toRow         row the piece is moving to
+     * @param toCol         column the piece is moving to
+     * @return              true when the move is legal
+     */
+    private boolean simulateMove(Piece p, int toRow, int toCol){
+
+        boolean legal = this.trySimulate(p, toRow, toCol);
+
+        if(simulatedCastle){
+            soundEffect.setFile(".//sfx//castle.wav");
+        } else if(simulatedCapture){
+            soundEffect.setFile(".//sfx//capture.wav");
+        } else{
+            soundEffect.setFile(".//sfx//move-self.wav");
+        }
+
+        return legal;
+    }
+    /** the same simulation as simulateMove but without touching the sound system,
+     * so that it is cheap enough to run over every square of the board when
+     * generating legal moves. Loading a sound clip allocates an audio line, which
+     * a thousand-square scan must not do.
+     * @param p             the piece being moved
+     * @param toRow         row the piece is moving to
+     * @param toCol         column the piece is moving to
+     * @return              true when the move is legal
+     */
+    private boolean trySimulate(Piece p, int toRow, int toCol){
+
+        simulatedCapture = false;
+        simulatedCastle = false;
 
         this.copyPieces(pieces, simPieces);
 
-        if(currentPiece instanceof King){
-           
+        if(p instanceof King){
             if(castlingPiece != null){
                 castlingPiece.setCol(castlingPiece.getPrevCol());
                 castlingPiece.setX(castlingPiece.getXBasedOnCol(castlingPiece.getCol()));
                 castlingPiece = null;
             }
         }
-        currentPiece.setX(mouse.getX() - 50);
-        currentPiece.setY(mouse.getY() - 50);
-        currentPiece.setRow(currentPiece.getRowBasedOnX(mouse.getX() - 50));
-        currentPiece.setCol(currentPiece.getColBasedOnY(mouse.getY() - 50));
-        if(currentPiece.isValidMove(currentPiece.getRow(), currentPiece.getCol())){
-            canMove = true;
 
-            if(currentPiece instanceof Pawn){
-                if(currentPiece.getColor() == WHITE){
-                    if((currentPiece.getCol() == currentPiece.getPrevCol() + 1 || currentPiece.getCol() == currentPiece.getPrevCol() - 1) && currentPiece.getRow() == currentPiece.getPrevRow() - 1 && !currentPiece.pieceOnSquare(currentPiece.getRow(), currentPiece.getCol())){
-                        simPieces.remove(currentPiece.getTargetPiece());
-                        soundEffect.setFile(".//sfx//capture.wav");       
-                    } 
-            } 
-            if(currentPiece.getColor() == BLACK){
-                if((currentPiece.getCol() == currentPiece.getPrevCol() + 1 || currentPiece.getCol() == currentPiece.getPrevCol() - 1) && currentPiece.getRow() == currentPiece.getPrevRow() + 1 && !currentPiece.pieceOnSquare(currentPiece.getRow(), currentPiece.getCol())){
-                    simPieces.remove(currentPiece.getTargetPiece());
-                    soundEffect.setFile(".//sfx//capture.wav"); 
+        p.setRow(toRow);
+        p.setCol(toCol);
+
+        if(p.isValidMove(toRow, toCol)){
+            //a pawn moving diagonally onto an empty square is capturing en passant
+            if(p instanceof Pawn){
+                if(p.getColor() == WHITE){
+                    if((p.getCol() == p.getPrevCol() + 1 || p.getCol() == p.getPrevCol() - 1) && p.getRow() == p.getPrevRow() - 1 && !p.pieceOnSquare(p.getRow(), p.getCol())){
+                        simPieces.remove(p.getTargetPiece());
+                        simulatedCapture = true;
+                    }
+                }
+                if(p.getColor() == BLACK){
+                    if((p.getCol() == p.getPrevCol() + 1 || p.getCol() == p.getPrevCol() - 1) && p.getRow() == p.getPrevRow() + 1 && !p.pieceOnSquare(p.getRow(), p.getCol())){
+                        simPieces.remove(p.getTargetPiece());
+                        simulatedCapture = true;
+                    }
                 }
             }
-            }
 
-            if(currentPiece.capturedPiece(currentPiece.getRow(), currentPiece.getCol()) != null){
-                if(currentPiece.capturedPiece(currentPiece.getRow(), currentPiece.getCol()).getColor() != currentPiece.getColor()){
-                    simPieces.remove(currentPiece.capturedPiece(currentPiece.getRow(), currentPiece.getCol()));
-                        soundEffect.setFile(".//sfx//capture.wav");
+            if(p.capturedPiece(p.getRow(), p.getCol()) != null){
+                if(p.capturedPiece(p.getRow(), p.getCol()).getColor() != p.getColor()){
+                    simPieces.remove(p.capturedPiece(p.getRow(), p.getCol()));
+                    simulatedCapture = true;
                 }
             }
-            castlingCheck();
-            if(!this.checkedSquare(currentPiece) && !this.kingCanGetCaptured()){
-                validSquare = true;
+
+            //a king may not castle out of check, nor cross a square that is attacked;
+            //the square it lands on is covered by the check test below
+            if(p instanceof King && Math.abs(toCol - p.getPrevCol()) == 2){
+                int step = 1;
+                if(toCol < p.getPrevCol()){
+                    step = -1;
+                }
+
+                if(this.squareAttacked(p, p.getPrevRow(), p.getPrevCol())
+                        || this.squareAttacked(p, p.getPrevRow(), p.getPrevCol() + step)){
+                    return false;
+                }
             }
-            
-        } 
 
+            castlingCheck(p, toRow, toCol);
 
+            if(castlingPiece != null){
+                simulatedCastle = true;
+            }
+
+            if(!this.checkedSquare(p) && !this.kingCanGetCaptured()){
+                return true;
+            }
+        }
+
+        return false;
+    }
+    /** plays a move that did not come from the mouse, which is how a chess engine or
+     * a network opponent moves. The move goes through exactly the same validation and
+     * commit path as a dragged move, so the two cannot drift apart.
+     * @param m             the move to play
+     * @return              true when the move was legal and has been played
+     */
+    public boolean applyMove(Move m){
+
+        if(m == null || checkmate || stalemate || promotion){
+            return false;
+        }
+
+        Piece p = this.pieceAt(m.getFromRow(), m.getFromCol());
+
+        if(p == null || p.getColor() != currentColor){
+            return false;
+        }
+
+        if(!this.simulateMove(p, m.getToRow(), m.getToCol())){
+            this.revertMove(p);
+            return false;
+        }
+
+        Move played = this.commitMove(p);
+
+        if(this.canPromote(p)){
+            char chosen = m.getPromotion();
+            if(chosen == 0){
+                //a promotion with no piece named defaults to a queen
+                chosen = 'q';
+            }
+            this.promoteTo(p, chosen);
+            played = played.withPromotion(chosen);
+        }
+
+        this.finishTurn(played);
+        return true;
+    }
+    /** returns the piece standing on a square, or null when the square is empty
+     * @param row           row being looked at
+     * @param col           column being looked at
+     */
+    private Piece pieceAt(int row, int col){
+        for(Piece p : pieces){
+            if(p.getRow() == row && p.getCol() == col){
+                return p;
+            }
+        }
+
+        return null;
+    }
+    /** registers something to be told about every move as it finishes
+     * @param observer          the observer to notify, or null to stop notifying
+     */
+    public void setMoveObserver(MoveObserver observer){
+        this.moveObserver = observer;
+    }
+    /** returns every move played so far, oldest first */
+    public ArrayList<Move> getHistory(){
+        return history;
+    }
+    /** returns true when the side to move has been checkmated */
+    public boolean isCheckmate(){
+        return checkmate;
+    }
+    /** returns true when the side to move has been stalemated */
+    public boolean isStalemate(){
+        return stalemate;
+    }
+    /** returns true when the game has finished one way or the other */
+    public boolean isGameOver(){
+        return checkmate || stalemate;
+    }
+    /** returns true when the side to move is currently in check */
+    public boolean isCurrentPlayerInCheck(){
+        return this.isInCheck(currentColor);
     }
         /** checks if the pawn can promote based on its color */
         private boolean canPromote(){
+            return this.canPromote(currentPiece);
+        }
+        /** checks if the given piece is a pawn that has reached the back rank, and if
+         * so builds the menu of pieces it may promote to
+         * @param p         the piece that just moved, which may be null
+         */
+        private boolean canPromote(Piece p){
 
-            if(currentPiece instanceof Pawn){
-                if((currentPiece.getColor() == WHITE && currentPiece.getRow() == 0) || (currentPiece.getColor() == BLACK && currentPiece.getRow() == 7)){
+            if(p instanceof Pawn){
+                if((p.getColor() == WHITE && p.getRow() == 0) || (p.getColor() == BLACK && p.getRow() == 7)){
                     promotionPieces.clear();
-                    promotionPieces.add(new Queen(currentColor, 2, 9));
-                    promotionPieces.add(new Rook(currentColor, 3, 9));
-                    promotionPieces.add(new Bishop(currentColor, 4, 9));
-                    promotionPieces.add(new Knight(currentColor, 5, 9));
+                    promotionPieces.add(new Queen(p.getColor(), 2, 9));
+                    promotionPieces.add(new Rook(p.getColor(), 3, 9));
+                    promotionPieces.add(new Bishop(p.getColor(), 4, 9));
+                    promotionPieces.add(new Knight(p.getColor(), 5, 9));
                     return true;
                 }
             }
