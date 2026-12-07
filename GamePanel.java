@@ -12,6 +12,7 @@ import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.LayoutManager;
+import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
@@ -54,6 +55,20 @@ public class GamePanel extends JPanel implements ActionListener{
     public static final int BLACK = 1;
     static int currentColor = 0;
 
+    /** the width of a single square, in unscaled board coordinates */
+    public static final int TILE = 75;
+    /** unscaled width of everything drawn: the 8 board columns plus the promotion column */
+    public static final int BASE_WIDTH = TILE * 10;
+    /** unscaled height of everything drawn: the 8 board rows */
+    public static final int BASE_HEIGHT = TILE * 8;
+
+    /** how much the board is currently scaled up or down to fit the panel */
+    private double scale = 1.0;
+    /** how far the scaled board is inset from the left edge of the panel */
+    private int offsetX;
+    /** how far the scaled board is inset from the top edge of the panel */
+    private int offsetY;
+
     //sfx
     SoundEffect soundEffect = new SoundEffect();
 
@@ -63,7 +78,7 @@ public class GamePanel extends JPanel implements ActionListener{
     public GamePanel(){
         
     
-        this.setSize(600, 600);
+        this.setPreferredSize(new Dimension(BASE_WIDTH, BASE_HEIGHT));
         this.setBackground(Color.DARK_GRAY);
         board = new Board();
         this.setBoard();
@@ -110,6 +125,23 @@ public class GamePanel extends JPanel implements ActionListener{
     }
 
  
+
+    /** recalculates how the board should be scaled and centred inside the panel, and
+     * hands that transform to the mouse listener so clicks land on the right square.
+     * The board keeps its aspect ratio, so any leftover space becomes a border.
+     */
+    private void updateViewTransform(){
+        scale = Math.min(this.getWidth() / (double) BASE_WIDTH, this.getHeight() / (double) BASE_HEIGHT);
+
+        if(scale <= 0){
+            scale = 1.0;
+        }
+
+        offsetX = (int)((this.getWidth() - BASE_WIDTH * scale) / 2);
+        offsetY = (int)((this.getHeight() - BASE_HEIGHT * scale) / 2);
+
+        mouse.setViewTransform(scale, offsetX, offsetY);
+    }
 
     /**copies pieces from the first argument array to the second argument array.
      * @param pieceArr                  pieces that are getting copied
@@ -617,7 +649,17 @@ public class GamePanel extends JPanel implements ActionListener{
          */
     public void paintComponent(Graphics g){
         super.paintComponent(g);
-        Graphics2D g2 = (Graphics2D) g;
+        this.updateViewTransform();
+
+        //everything below is drawn in unscaled board coordinates and scaled up or
+        //down as a whole, so a copy of the graphics is used and thrown away after
+        Graphics2D g2 = (Graphics2D) g.create();
+        try{
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.translate(offsetX, offsetY);
+        g2.scale(scale, scale);
+
         board.draw(g2);
 
         //pieces
@@ -656,14 +698,18 @@ public class GamePanel extends JPanel implements ActionListener{
                 if(p instanceof Knight){
                     p.draw(g2);
                 }
-            
+
         }
     }
 }
+        } finally{
+            g2.dispose();
+        }
     }
     /** game loop */
     @Override
     public void actionPerformed(ActionEvent e) {
+        this.updateViewTransform();
         this.update();
         this.repaint();
 
